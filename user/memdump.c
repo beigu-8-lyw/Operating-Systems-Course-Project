@@ -61,5 +61,60 @@ void
 memdump(char *fmt, char *data)
 {
   // Your code here.
+  int length=strlen(fmt);
+  char * p=data;
+  for(int i=0;i<length;i++)
+  {
+    switch (fmt[i])
+    {
+    case 'i':
+    {
+      int x=*(int*)p;
+      printf("%d\n",x);
+      p+=4;
+      break;
+    }
+    case 'p':
+    {
+      uint64 value=*(uint64*)p;
+      printf("%lx\n",value);
+      p+=8;
+      break;
+    }
+    case 'h':
+    {
+      uint16 x=*(uint16*)p;
+      printf("%d\n",x);
+      p+=2;
+      break;
+    }
+    case 'c':
+    {
+      char x=*p;
+      printf("%c\n",x);
+      p+=1;
+      break;
+    }
+    case 's':
+    {
+      char* str=*(char**)p;
+      printf("%s\n",str);
+      p+=8;
+      break;
+    }
+    case 'S':
+    {
+      while ((*p)!='\0')
+      {
+        printf("%c",*p);
+        p++;
+      }
+      printf("\n");
+      break;
+    }
+    default:
+      break;
+    }
+  }
 
 }
