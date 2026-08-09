@@ -28,6 +28,7 @@ entry("pipe");
 entry("read");
 entry("write");
 entry("close");
+entry("interpose"); 
 entry("kill");
 entry("exec");
 entry("open");
