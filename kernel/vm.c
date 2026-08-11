@@ -143,9 +143,48 @@ walkaddr(pagetable_t pagetable, uint64 va)
 
 #if defined(LAB_PGTBL) || defined(SOL_MMAP) || defined(SOL_COW)
 void
+vmprint_recursive(pagetable_t pagetable, int level)
+{
+    for(int i = 0; i < 512; i++)
+    {
+        pte_t pte = pagetable[i];
+
+        if(pte & PTE_V)
+        {
+            // 打印缩进
+            for(int j = 0; j < 3 - level; j++)
+            {
+                printf(" ..");
+            }
+
+            // 当前虚拟地址
+            uint64 va = PX(level, i);
+
+            printf("%p: pte %p pa %p\n",
+                    (void *)va,
+                    (void *)pte,
+                    (void *)PTE2PA(pte));
+
+
+            // 判断是否为非叶子节点
+            if((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+            {
+                pagetable_t child =
+                    (pagetable_t)PTE2PA(pte);
+
+                vmprint_recursive(child, level - 1);
+            }
+        }
+    }
+}
+
+void
 vmprint(pagetable_t pagetable) {
   // your code here
+  printf("page table %p\n", pagetable);
+  vmprint_recursive(pagetable, 2);
 }
+
 #endif
 
 
