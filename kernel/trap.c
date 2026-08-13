@@ -82,7 +82,20 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
+  {
+    if(p->alarm_ticks!=0)
+    {      
+      p->alarm_ticks_used++;
+      if(p->alarm_ticks_used>=p->alarm_ticks&&(p->alarm_in_handler==0))
+      {
+        memmove(p->alarm_trapframe,p->trapframe,PGSIZE);
+        p->trapframe->epc=p->alarm_handler;
+        p->alarm_in_handler=1;
+        p->alarm_ticks_used=0;
+      }
+    }
     yield();
+  }
 
   prepare_return();
 
@@ -215,5 +228,24 @@ devintr()
   } else {
     return 0;
   }
+}
+uint64 sys_sigalarm(void)
+{
+  int interval;
+  uint64 handler;
+  argint(0,&interval);
+  argaddr(1,&handler);
+  struct proc *p=myproc();
+  p->alarm_ticks=interval;
+  p->alarm_handler=handler;
+  p->alarm_ticks_used=0;
+  return 0;
+}
+uint64 sys_sigreturn(void)
+{
+  struct proc *p=myproc();
+  memmove(p->trapframe,p->alarm_trapframe,PGSIZE);
+  p->alarm_in_handler=0;
+  return p->alarm_trapframe->a0;
 }
 
