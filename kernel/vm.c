@@ -299,7 +299,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)//找到当前虚拟页的物理页面
@@ -308,21 +307,24 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if(mappages(new,i,PGSIZE,(uint64)pa,flags)!=0)
+    if(flags&PTE_W)
     {
-      
+      //如果页面可写，那么父子进程均改成不可写
+      flags&=~PTE_W;
+      *pte&=~PTE_W;
+      //标识该页面时cow页面
+      flags|=PTE_COW;
+      *pte|=PTE_COW;
     }
-    if((mem = kalloc()) == 0)
+    if(mappages(new,i,PGSIZE,(uint64)pa,flags)!=0)
       goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
+    //增加引用
+    krefinc(pa);
   }
   return 0;
 
  err:
+  // undo the krefinc()s of the pages mapped so far.
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
@@ -362,10 +364,13 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
-      return -1;
-      
+    // copying over a read-only page is allowed only if it is a
+    // copy-on-write page: give this process its own writable copy.
+    if((*pte & PTE_W) == 0){
+      if((pa0 = cowcopy(pagetable, va0)) == 0)
+        return -1;
+    }
+
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
@@ -449,6 +454,34 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   }
 }
 
+// Handle a write to a copy-on-write page: allocate a new page, copy
+// the contents of the shared page into it, and install it in the PTE
+// with PTE_W set. Returns the physical address of the new page, or 0
+// if va is not a COW page or if out of memory.
+// Used both for write page faults (vmfault) and by copyout().
+uint64
+cowcopy(pagetable_t pagetable, uint64 va)
+{
+  uint64 pa, mem, flags;
+  pte_t *pte;
+
+  va = PGROUNDDOWN(va);
+  pte = walk(pagetable, va, 0);
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_COW) == 0)
+    return 0;
+
+  pa = PTE2PA(*pte);
+  mem = (uint64) kalloc();
+  if(mem == 0)
+    return 0;
+  memmove((void *)mem, (void *)pa, PGSIZE);
+  flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+  *pte = PA2PTE(mem) | flags;
+  // this process's PTE no longer references the shared page.
+  kfree((void *)pa);
+  return mem;
+}
+
 // allocate and map user memory if process is referencing a page
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
@@ -458,33 +491,31 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
 {
   uint64 mem;
   struct proc *p = myproc();
+  pte_t *pte;
 
   if (va >= p->sz)
     return 0;
   va = PGROUNDDOWN(va);
-  if(ismapped(pagetable, va)) {
-    return 0;
-  }
-  mem = (uint64) kalloc();
-  if(mem == 0)
-    return 0;
-  memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
-    kfree((void *)mem);
-    return 0;
-  }
-  return mem;
-}
 
-int
-ismapped(pagetable_t pagetable, uint64 va)
-{
-  pte_t *pte = walk(pagetable, va, 0);
-  if (pte == 0) {
+  // Page not mapped: allocate it lazily (sys_sbrk() grew the
+  // process size without allocating memory).
+  if((pte = walk(pagetable, va, 0)) == 0 || (*pte & PTE_V) == 0){
+    mem = (uint64) kalloc();
+    if(mem == 0)
+      return 0;
+    memset((void *)mem, 0, PGSIZE);
+    if(mappages(pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0){
+      kfree((void *)mem);
+      return 0;
+    }
+    return mem;
+  }
+
+  // The page is mapped. Only a write fault (read == 0) on a
+  // copy-on-write page can be fixed up here; everything else
+  // (guard page, text segment, ...) must kill the process.
+  if(read || (*pte & PTE_W) || (*pte & PTE_COW) == 0)
     return 0;
-  }
-  if (*pte & PTE_V){
-    return 1;
-  }
-  return 0;
+  // write fault on a copy-on-write page
+  return cowcopy(pagetable, va);
 }
