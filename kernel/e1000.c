@@ -9,6 +9,9 @@
 
 #define TX_RING_SIZE 16
 static struct tx_desc tx_ring[TX_RING_SIZE] __attribute__((aligned(16)));
+// the buffer stashed in each tx slot, so it can be freed
+// once the e1000 has finished sending it.
+static char *tx_bufs[TX_RING_SIZE];
 
 #define RX_RING_SIZE 16
 static struct rx_desc rx_ring[RX_RING_SIZE] __attribute__((aligned(16)));
@@ -105,6 +108,16 @@ e1000_transmit(char *buf, int len)
   // so that the caller knows to free buf.
   //
   acquire(&e1000_lock);
+
+  // free the buffers of any descriptors the e1000 has
+  // finished sending.
+  for(int i = 0; i < TX_RING_SIZE; i++){
+    if((tx_ring[i].status & E1000_TXD_STAT_DD) && tx_bufs[i]){
+      kfree(tx_bufs[i]);
+      tx_bufs[i] = 0;
+    }
+  }
+
   uint32 idx =regs[E1000_TDT];
   if((tx_ring[idx].status & E1000_TXD_STAT_DD)==0)
   {
@@ -114,8 +127,14 @@ e1000_transmit(char *buf, int len)
   tx_ring[idx].addr=(uint64) buf;
   tx_ring[idx].length=len;
   tx_ring[idx].cmd=E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  // clear DD when handing the descriptor to the e1000, so that
+  // when the hardware sets it, we know this frame has really
+  // been sent (and its buffer may be freed).
+  tx_ring[idx].status = 0;
+  // remember the buffer so it can be freed after send completes.
+  tx_bufs[idx]=buf;
   regs[E1000_TDT]=(idx+1)%TX_RING_SIZE;
-  release(&e1000_lock);  
+  release(&e1000_lock);
   return 0;
 }
 
@@ -150,6 +169,17 @@ e1000_intr(void)
   // without this the e1000 won't raise any
   // further interrupts.
   regs[E1000_ICR] = 0xffffffff;
+
+  // free TX buffers of any sends that have completed; this
+  // reaps buffers even when no further transmit happens.
+  acquire(&e1000_lock);
+  for(int i = 0; i < TX_RING_SIZE; i++){
+    if((tx_ring[i].status & E1000_TXD_STAT_DD) && tx_bufs[i]){
+      kfree(tx_bufs[i]);
+      tx_bufs[i] = 0;
+    }
+  }
+  release(&e1000_lock);
 
   e1000_recv();
 }

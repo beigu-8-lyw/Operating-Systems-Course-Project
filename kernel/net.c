@@ -10,6 +10,30 @@
 #include "file.h"
 #include "net.h"
 
+// a received UDP packet queued for recv(). p->buf points to the
+// whole ethernet frame containing the packet.
+struct udp_pkt
+{
+  struct udp_pkt *next;
+  char *buf;
+};
+struct udp_pkt_queue
+{
+  struct udp_pkt* head;
+  struct udp_pkt* tail;
+};
+
+
+// a bound UDP port. udp_queue holds packets that have arrived
+// but not yet been consumed by recv().
+struct sock
+{
+  int lport;               // local port number
+  struct udp_pkt_queue udp_queue;   // queue of received UDP packets
+  struct spinlock lock;    // protects udp_queue
+  struct sock *next;       // next socket in the list
+};
+
 // xv6's ethernet and IP addresses
 static uint8 local_mac[ETHADDR_LEN] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
@@ -61,7 +85,8 @@ sys_bind(void)
     return -1;
   initlock(&s->lock, "sock");
   s->lport = port;
-  s->rxq = 0;
+  s->udp_queue.head = 0;
+  s->udp_queue.tail = 0;
 
   acquire(&netlock);
   if(socklookup(port) != 0){
@@ -70,6 +95,7 @@ sys_bind(void)
     kfree(s);
     return -1;
   }
+  //查询已经bind的端口链表，sockets为头指针
   s->next = sockets;
   sockets = s;
   release(&netlock);
@@ -113,8 +139,59 @@ sys_recv(void)
   //
   // Your code here.
   //
-  
-  return -1;
+  int dst_port;
+  uint64 src_ip_addr;
+  uint64 src_port_addr;
+  uint64 buf_addr;
+  int maxlen;
+  struct sock* s;
+  struct udp_pkt *p;
+  argint(0,&dst_port);
+  argaddr(1,&src_ip_addr);
+  argaddr(2,&src_port_addr);
+  argaddr(3,&buf_addr);
+  argint(4,&maxlen);
+  acquire(&netlock);
+  s=socklookup(dst_port);
+  release(&netlock);
+  if(s==0)
+    return -1;
+  acquire(&s->lock);
+  while (s->udp_queue.head==0)
+  {
+    if(myproc()->killed)
+    {
+      release(&s->lock);
+      return -1;
+    }
+    sleep(s,&s->lock);
+  }
+  // take the earliest packet off the head of the FIFO queue.
+  p=s->udp_queue.head;
+  s->udp_queue.head=p->next;
+  if(s->udp_queue.head==0)
+    s->udp_queue.tail=0;
+  release(&s->lock);
+
+  struct eth *eth =(struct eth*)(p->buf);
+  struct ip *ip =(struct ip*)(eth+1);
+  struct udp *udp =(struct udp*)(ip+1);
+  uint32 src =ntohl(ip->ip_src);
+  uint16 sport=ntohs(udp->sport);
+  int len=ntohs(udp->ulen)-sizeof(struct udp);
+  if(len>maxlen)
+    len=maxlen;
+  if(copyout(myproc()->pagetable,buf_addr,(char*)(udp+1),len) <0 ||
+     copyout(myproc()->pagetable,src_ip_addr,(char*)&src,sizeof(src))<0 ||
+     copyout(myproc()->pagetable,src_port_addr,(char*)&sport,sizeof(sport))<0)
+  {
+    kfree(p->buf);
+    kfree(p);
+    return -1;
+  }
+  kfree(p->buf);
+  kfree(p);
+  return len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -211,7 +288,12 @@ sys_send(void)
     return -1;
   }
 
-  e1000_transmit(buf, total);
+  if(e1000_transmit(buf, total) < 0){
+    // no descriptor available; the e1000 didn't take ownership,
+    // so free the buffer ourselves and report failure.
+    kfree(buf);
+    return -1;
+  }
 
   return 0;
 }
@@ -236,20 +318,54 @@ ip_rx(char *buf, int len)
 
   struct eth *eth=(struct eth*)buf;
   struct ip *ip=(struct ip*)(eth+1);
-  struct udp *udp=(struct udp*)(ip+1);
+  struct udp *udp=(struct udp*)(ip+1); 
   if(ip->ip_p!=IPPROTO_UDP)
   {
     kfree(buf);
     return;
   }
-  uint16 dport=ntohs(udp->dport);
-  uint16 sport=ntohs(udp->sport);
-  uint32 src=ntohl(ip->ip_src);
-  uint32 dst=ntohl(ip->ip_dst);
-  uint16 udp_len=ntohs(udp->ulen);
+  uint16 dport = ntohs(udp->dport);   // 大端 → 主机序
 
+  // allocate the queue node before taking any lock.
+  struct udp_pkt *p = kalloc();
+  if(p == 0){
+    kfree(buf);
+    return;
+  }
+  p->buf = buf;      // 整帧交给队列节点
+  p->next = 0;
 
-  
+  acquire(&netlock);
+  struct sock *s = socklookup(dport);
+  release(&netlock);
+  if(s == 0){
+    // nobody bound this port; discard the packet.
+    kfree(p);
+    kfree(buf);
+    return;
+  }
+
+  // append to the tail so recv() sees packets in arrival order,
+  // but limit the queue length so that a flood of packets
+  // can't consume all of memory.
+  acquire(&s->lock);
+  int n = 0;
+  for(struct udp_pkt *q = s->udp_queue.head; q; q = q->next)
+    n++;
+  if(n >= 16){
+    // the queue is full; discard this packet.
+    release(&s->lock);
+    kfree(p);
+    kfree(buf);
+    return;
+  }
+  if(s->udp_queue.tail)
+    s->udp_queue.tail->next = p;
+  else
+    s->udp_queue.head = p;
+  s->udp_queue.tail = p;
+  wakeup(s);   // 唤醒睡眠中的 recv
+  release(&s->lock);
 }
 
 //
@@ -295,7 +411,8 @@ arp_rx(char *inbuf)
   memmove(arp->tha, ineth->shost, ETHADDR_LEN);
   arp->tip = inarp->sip;
 
-  e1000_transmit(buf, sizeof(*eth) + sizeof(*arp));
+  if(e1000_transmit(buf, sizeof(*eth) + sizeof(*arp)) < 0)
+    kfree(buf);
 
   kfree(inbuf);
 }
