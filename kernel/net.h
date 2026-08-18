@@ -69,6 +69,12 @@ struct udp {
   uint16 sum;   // checksum
 };
 
+struct udp_pkt
+{
+  struct udp_pkt *next;
+  char * buf;
+};
+
 // an ARP packet (comes after an Ethernet header).
 struct arp {
   uint16 hrd; // format of hardware address
@@ -82,6 +88,17 @@ struct arp {
   char   tha[ETHADDR_LEN]; // target hardware address
   uint32 tip;              // target IP address
 } __attribute__((packed));
+
+
+struct sock
+{
+  int lport;               // local port number
+  struct udp_pkt * rxq;    // queue of received UDP packets
+  struct spinlock lock;    // protects rxq
+  struct sock * next;      // next socket in the list
+
+};
+
 
 #define ARP_HRD_ETHER 1 // Ethernet
 

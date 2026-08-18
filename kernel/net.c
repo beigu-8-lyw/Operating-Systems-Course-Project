@@ -18,11 +18,26 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
+// list of sockets with a bound local port; protected by netlock.
+static struct sock *sockets;
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+}
+
+// look up the socket bound to port; returns 0 if none.
+// caller must hold netlock.
+static struct sock *
+socklookup(int port)
+{
+  struct sock *s;
+
+  for(s = sockets; s; s = s->next)
+    if(s->lport == port)
+      return s;
+  return 0;
 }
 
 
@@ -34,11 +49,32 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  struct sock *s;
 
-  return -1;
+  argint(0, &port);
+
+  // allocate and initialize the socket outside netlock,
+  // so kalloc() doesn't run while holding a lock.
+  s = kalloc();
+  if(s == 0)
+    return -1;
+  initlock(&s->lock, "sock");
+  s->lport = port;
+  s->rxq = 0;
+
+  acquire(&netlock);
+  if(socklookup(port) != 0){
+    // this port is already bound.
+    release(&netlock);
+    kfree(s);
+    return -1;
+  }
+  s->next = sockets;
+  sockets = s;
+  release(&netlock);
+
+  return 0;
 }
 
 //
@@ -77,6 +113,7 @@ sys_recv(void)
   //
   // Your code here.
   //
+  
   return -1;
 }
 
@@ -191,6 +228,27 @@ ip_rx(char *buf, int len)
   //
   // Your code here.
   //
+  if(len<sizeof(struct eth)+sizeof(struct ip)+sizeof(struct udp))
+  {
+    kfree(buf);
+    return;
+  }
+
+  struct eth *eth=(struct eth*)buf;
+  struct ip *ip=(struct ip*)(eth+1);
+  struct udp *udp=(struct udp*)(ip+1);
+  if(ip->ip_p!=IPPROTO_UDP)
+  {
+    kfree(buf);
+    return;
+  }
+  uint16 dport=ntohs(udp->dport);
+  uint16 sport=ntohs(udp->sport);
+  uint32 src=ntohl(ip->ip_src);
+  uint32 dst=ntohl(ip->ip_dst);
+  uint16 udp_len=ntohs(udp->ulen);
+
+
   
 }
 
