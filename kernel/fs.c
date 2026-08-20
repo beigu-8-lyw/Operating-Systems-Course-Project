@@ -408,6 +408,7 @@ bmap(struct inode *ip, uint bn)
   uint addr, *a;
   struct buf *bp;
 
+  //直接块
   if(bn < NDIRECT){
     if((addr = ip->addrs[bn]) == 0){
       addr = balloc(ip->dev);
@@ -419,6 +420,7 @@ bmap(struct inode *ip, uint bn)
   }
   bn -= NDIRECT;
 
+  //间接块
   if(bn < NINDIRECT){
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0){
@@ -439,7 +441,43 @@ bmap(struct inode *ip, uint bn)
     brelse(bp);
     return addr;
   }
+  bn-=NINDIRECT;
+  int first_level_index=bn/NINDIRECT;
+  int second_level_index=bn%NINDIRECT;
+  if(first_level_index < NINDIRECT)
+  {
+    if((addr=ip->addrs[NDIRECT+1])==0)
+    {
+      addr=balloc(ip->dev);
+      if(addr==0)
+        return 0;
+      ip->addrs[NDIRECT+1]=addr;
+    }
+    bp=bread(ip->dev,addr);
+    a = (uint*)bp->data;
 
+    if((addr=a[first_level_index])==0)
+    {
+      addr=balloc(ip->dev);
+      if(addr==0)
+        return 0;
+      a[first_level_index]=addr;
+      log_write(bp);
+    }
+    brelse(bp);
+    bp=bread(ip->dev,addr);
+    a = (uint*)bp->data;
+    if((addr=a[second_level_index])==0)
+    {
+      addr=balloc(ip->dev);
+      if(addr==0)
+        return 0;
+      a[second_level_index]=addr;
+      log_write(bp);
+    }
+    brelse(bp);
+    return addr;
+  }
   panic("bmap: out of range");
 }
 

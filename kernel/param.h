@@ -23,6 +23,7 @@
 #endif
 #endif
 #define MAXPATH      128   // maximum file path name
+#define MAXDEPTH     10    // maximum symbolic link chain length
 
 #ifdef LAB_UTIL
 #define USERSTACK    2     // user stack pages

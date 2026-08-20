@@ -300,11 +300,40 @@ create(char *path, short type, short major, short minor)
   iunlockput(dp);
   return 0;
 }
+// Create a symbolic link at path that refers to target.
+// The target string is stored in a data block of the link's
+// inode, so that open() can read it back with readi().
+uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0)
+    return -1;
+
+  begin_op();
+  if((ip = create(path, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+
+  // create() returns the inode locked.
+  if(writei(ip, 0, (uint64)target, 0, MAXPATH) != MAXPATH){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
 
 uint64
 sys_open(void)
 {
-  char path[MAXPATH];
+  char path[MAXPATH],target[MAXPATH];
   int fd, omode;
   struct file *f;
   struct inode *ip;
@@ -322,7 +351,9 @@ sys_open(void)
       end_op();
       return -1;
     }
-  } else {
+  }
+  else if(omode & O_NOFOLLOW){
+    //不跟随符号链接,直接打开链接本身
     if((ip = namei(path)) == 0){
       end_op();
       return -1;
@@ -332,6 +363,41 @@ sys_open(void)
       iunlockput(ip);
       end_op();
       return -1;
+    }
+  }
+  else {
+    //找到路径对应的inode
+    if((ip = namei(path)) == 0){
+      end_op();
+      return -1;
+    }
+    ilock(ip);
+    int depth=0;
+    //打开的文件是符号链接,跟随它,直到遇到真正的文件
+    while (ip->type==T_SYMLINK){
+      if(++depth>MAXDEPTH){
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
+      //读出文件中的内容,链接的地址放给target
+      if(readi(ip,0,(uint64)target,0,MAXPATH)!=MAXPATH){
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
+      iunlockput(ip);
+      //读取链接路径返回inode
+      if((ip=namei(target))==0){
+        end_op();
+        return -1;
+      }
+      ilock(ip);
+      if(ip->type==T_DIR && omode !=O_RDONLY){
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
     }
   }
 
@@ -352,7 +418,8 @@ sys_open(void)
   if(ip->type == T_DEVICE){
     f->type = FD_DEVICE;
     f->major = ip->major;
-  } else {
+  } 
+  else {
     f->type = FD_INODE;
     f->off = 0;
   }
