@@ -8,6 +8,7 @@
 #include "riscv.h"
 #include "defs.h"
 #include "param.h"
+#include "memlayout.h"
 #include "stat.h"
 #include "spinlock.h"
 #include "proc.h"
@@ -502,4 +503,135 @@ sys_pipe(void)
     return -1;
   }
   return 0;
+}
+
+// Allocate a new mmap'ed region in the process's address space
+// and record it in a VMA.  The mapping is lazy: no physical memory
+// is allocated and no file data is read until the pages are
+// accessed (see mmapfault in vm.c).
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int len, prot, flags, fd;
+  struct file *f;
+  struct proc *p = myproc();
+
+  // mmap(addr, len, prot, flags, fd, offset); offset is assumed 0.
+  argaddr(0, &addr);
+  argint(1, &len);
+  argint(2, &prot);
+  argint(3, &flags);
+  if(argfd(4, &fd, &f) < 0)
+    return -1;
+
+  // This lab assumes addr is always 0 (kernel picks the address).
+  if(addr != 0 || len <= 0 || f->readable == 0)
+    return -1;
+  // A writable MAP_SHARED mapping writes back to the file, so the
+  // file must be writable.  (Read-only shared mappings are fine.)
+  if(flags == MAP_SHARED && (prot & PROT_WRITE) && f->writable == 0)
+    return -1;
+
+  // Find a free VMA slot.
+  struct vma *v = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used == 0){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  // Pick the address: mmap regions grow downward from TRAPFRAME,
+  // placing each new region just below the lowest existing one.
+  uint64 maxaddr = TRAPFRAME;
+  for(int i = 0; i < NVMA; i++)
+    if(p->vmas[i].used && p->vmas[i].addr < maxaddr)
+      maxaddr = p->vmas[i].addr;
+  addr = PGROUNDDOWN(maxaddr - len);
+
+  v->used = 1;
+  v->addr = addr;
+  v->offset = 0;           // offset is assumed to be 0 in this lab
+  v->length = len;
+  v->prot = prot;
+  v->flags = flags;
+  v->f = filedup(f);       // keep the file alive after close(fd)
+
+  return addr;
+}
+
+// Unmap the pages [addr, addr+len) of VMA v, writing back to the
+// file any MAP_SHARED pages that were modified (PTE_D).  Only
+// unmapping from the start, from the end, or the whole region is
+// supported.  Returns 0 on success, -1 on failure.
+int
+unmap_vma(struct proc *p, struct vma *v, uint64 addr, uint64 len)
+{
+  // Unmapping a hole in the middle is not supported.
+  if(addr != v->addr && addr + len != v->addr + v->length)
+    return -1;
+
+  for(uint64 a = PGROUNDDOWN(addr); a < PGROUNDUP(addr + len); a += PGSIZE){
+    pte_t *pte = walk(p->pagetable, a, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      continue;   // lazy region: page was never touched, nothing to unmap
+
+    if(v->flags == MAP_SHARED && (*pte & PTE_D)){
+      // Write the page back to the file.  Don't write past the
+      // file's current end (write-back must not extend the file).
+      uint64 pa = PTE2PA(*pte);
+      uint off = (a - v->addr) + v->offset;   // offset in the file
+      uint n = PGSIZE;
+      // don't write past the end of the mapping, nor past the
+      // end of the file (write-back must not extend the file).
+      if(off + n > v->offset + v->length)
+        n = v->offset + v->length - off;
+      if(off + n > v->f->ip->size)
+        n = v->f->ip->size - off;
+      if(n > 0){
+        begin_op();
+        ilock(v->f->ip);
+        writei(v->f->ip, 0, pa, off, n);   // user_src=0: src is a kernel address
+        iunlock(v->f->ip);
+        end_op();
+      }
+    }
+    uvmunmap(p->pagetable, a, 1, 1);     // remove PTE and free the page
+  }
+
+  if(addr == v->addr && addr + len >= v->addr + v->length){
+    // The whole region is gone: release the VMA and the file.
+    v->used = 0;
+    fileclose(v->f);
+  } else if(addr == v->addr){
+    v->addr += len;                     // unmapped from the start
+    v->offset += len;                   // file offset shifts accordingly
+    v->length -= len;
+  } else {
+    v->length -= len;                   // unmapped from the end
+  }
+  return 0;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int len;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, &len);
+  if(len < 0)
+    return -1;
+
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used && addr >= v->addr && addr < v->addr + v->length)
+      return unmap_vma(p, v, addr, len);
+  }
+  return -1;   // no mapping at addr
 }

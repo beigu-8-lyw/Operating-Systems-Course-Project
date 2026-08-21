@@ -5,8 +5,11 @@
 #include "riscv.h"
 #include "defs.h"
 #include "spinlock.h"
+#include "sleeplock.h"
 #include "proc.h"
 #include "fs.h"
+#include "file.h"
+#include "fcntl.h"
 
 /*
  * the kernel's page table.
@@ -470,6 +473,61 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     return 0;
   }
   return mem;
+}
+
+// handle a page fault in a mmap'ed region: allocate a page, read the
+// corresponding bytes of the mapped file into it, and map it in.
+// returns 1 if the fault was handled, 0 otherwise.
+int
+mmapfault(struct proc *p, uint64 va)
+{
+  struct vma *v = 0;
+  uint64 pa;
+  uint off, n;
+
+  // find the VMA containing va
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used &&
+       va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].length){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return 0;
+
+  va = PGROUNDDOWN(va);
+  if(ismapped(p->pagetable, va))
+    return 0;   // already mapped: permission problem (e.g. write to read-only)
+
+  if((pa = (uint64) kalloc()) == 0)
+    return 0;
+
+  // read this page's worth of the file; the file may be shorter than
+  // the mapping, so zero-fill the part of the page past the file's end
+  // (readi returns the number of bytes actually read).
+  off = (va - v->addr) + v->offset;   // offset in the file
+  n = PGSIZE;
+  if(off + n > v->length)
+    n = v->length - off;
+  ilock(v->f->ip);
+  n = readi(v->f->ip, 0, pa, off, n);  // user_dst=0: pa is a kernel address
+  iunlock(v->f->ip);
+  memset((void *)(pa + n), 0, PGSIZE - n);
+
+  // page permissions strictly follow prot: a PROT_READ-only mapping
+  // must not be writable, or writes to it would not fault.
+  int perm = PTE_U | PTE_R;
+  if(v->prot & PROT_WRITE)
+    perm |= PTE_W;
+  if(v->prot & PROT_EXEC)
+    perm |= PTE_X;
+
+  if(mappages(p->pagetable, va, PGSIZE, pa, perm) != 0){
+    kfree((void *)pa);
+    return 0;
+  }
+  return 1;
 }
 
 int

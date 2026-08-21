@@ -283,6 +283,17 @@ kfork(void)
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+
+  // copy mmap'ed regions to the child, taking a reference on each
+  // mapped file.  allocproc() does not zero the whole proc struct,
+  // so clear the array first to avoid stale VMA slots.
+  memset(np->vmas, 0, sizeof(np->vmas));
+  for(i = 0; i < NVMA; i++)
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f);
+    }
+
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
@@ -327,6 +338,13 @@ kexit(int status)
 
   if(p == initproc)
     panic("init exiting");
+
+  // Unmap all mmap'ed regions, writing back modified MAP_SHARED
+  // pages to their files, as if the process had called munmap.
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used)
+      unmap_vma(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].length);
+  }
 
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){

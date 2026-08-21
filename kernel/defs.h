@@ -5,6 +5,7 @@ typedef long int off_t;
 struct buf;
 struct context;
 struct file;
+struct vma;
 struct inode;
 struct pipe;
 struct proc;
@@ -40,6 +41,7 @@ void            fileinit(void);
 int             fileread(struct file*, uint64, int n);
 int             filestat(struct file*, uint64 addr);
 int             filewrite(struct file*, uint64, int n);
+int             unmap_vma(struct proc*, struct vma*, uint64, uint64);
 
 // fs.c
 void            fsinit(int);
@@ -186,6 +188,7 @@ int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
 int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, int);
+int             mmapfault(struct proc*, uint64);
 #if defined(LAB_PGTBL) || defined(SOL_MMAP)
 void            vmprint(pagetable_t);
 #endif
