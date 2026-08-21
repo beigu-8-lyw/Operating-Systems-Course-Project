@@ -1,4 +1,5 @@
 // Mutual exclusion lock.
+#include "param.h"
 struct spinlock {
   uint locked;       // Is the lock held?
 
@@ -16,5 +17,8 @@ struct spinlock {
 struct rwspinlock {
   // Replace this with your implementation.
   struct spinlock l;
+  int readcnt[NCPU];
+  int writecnt;
+  int write_holding;
 };
 #endif
