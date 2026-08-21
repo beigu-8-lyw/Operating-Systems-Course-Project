@@ -3,17 +3,13 @@
 #include "kernel/fcntl.h"
 #include "user/user.h"
 
-int
-main(int argc, char *argv[])
+// 处理单个文件:提取其中能被 5 或 6 整除的数字并打印
+void
+process_file(char *path)
 {
-    if(argc != 2){
-        fprintf(2, "Usage: sixfive file\n");
-        exit(1);
-    }
-
-    int fd = open(argv[1], O_RDONLY);
+    int fd = open(path, O_RDONLY);
     if(fd < 0){
-        fprintf(2, "sixfive: cannot open %s\n", argv[1]);
+        fprintf(2, "sixfive: cannot open %s\n", path);
         exit(1);
     }
 
@@ -68,5 +64,20 @@ main(int argc, char *argv[])
     }
 
     close(fd);
+}
+
+int
+main(int argc, char *argv[])
+{
+    if(argc < 2){
+        fprintf(2, "Usage: sixfive file...\n");
+        exit(1);
+    }
+
+    // 依次处理每个文件
+    for(int i = 1; i < argc; i++){
+        process_file(argv[i]);
+    }
+
     exit(0);
 }
