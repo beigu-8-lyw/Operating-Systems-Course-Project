@@ -31,3 +31,6 @@ TAGS
 # 实验报告
 xv6实验报告.docx
 ~$*.docx
+
+# Claude Code 配置
+.claude/
