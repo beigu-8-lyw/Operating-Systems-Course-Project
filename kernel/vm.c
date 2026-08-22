@@ -124,6 +124,7 @@ uint64
 walkaddr(pagetable_t pagetable, uint64 va)
 {
   pte_t *pte;
+  pte_t *l1;
   uint64 pa;
 
   if(va >= MAXVA)
@@ -137,13 +138,16 @@ walkaddr(pagetable_t pagetable, uint64 va)
   if((*pte & PTE_U) == 0)
     return 0;
   pa = PTE2PA(*pte);
+  l1 = &((pagetable_t)PTE2PA(pagetable[PX(2, va)]))[PX(1, va)];
+  if(pte == l1)
+    pa += (va & (SUPERPGSIZE - 1));
   return pa;
 }
 
 
 #if defined(LAB_PGTBL) || defined(SOL_MMAP) || defined(SOL_COW)
 void
-vmprint_recursive(pagetable_t pagetable, int level)
+vmprint_recursive(pagetable_t pagetable, int level, uint64 va)
 {
     for(int i = 0; i < 512; i++)
     {
@@ -157,14 +161,13 @@ vmprint_recursive(pagetable_t pagetable, int level)
                 printf(" ..");
             }
 
-            // 当前虚拟地址
-            uint64 va = PX(level, i);
+            // 完整虚拟地址 = 父级位段 | 当前层级索引
+            uint64 va_full = va | ((uint64)i << PXSHIFT(level));
 
             printf("%p: pte %p pa %p\n",
-                    (void *)va,
+                    (void *)va_full,
                     (void *)pte,
                     (void *)PTE2PA(pte));
-
 
             // 判断是否为非叶子节点
             if((pte & (PTE_R | PTE_W | PTE_X)) == 0)
@@ -172,7 +175,7 @@ vmprint_recursive(pagetable_t pagetable, int level)
                 pagetable_t child =
                     (pagetable_t)PTE2PA(pte);
 
-                vmprint_recursive(child, level - 1);
+                vmprint_recursive(child, level - 1, va_full);
             }
         }
     }
@@ -182,7 +185,7 @@ void
 vmprint(pagetable_t pagetable) {
   // your code here
   printf("page table %p\n", pagetable);
-  vmprint_recursive(pagetable, 2);
+  vmprint_recursive(pagetable, 2, 0);
 }
 
 #endif
@@ -218,6 +221,28 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 
   if(size == 0)
     panic("mappages: size");
+
+  // 2MB superpage: map a single leaf at level 1.
+  if(size == SUPERPGSIZE){
+    if((va % SUPERPGSIZE) != 0 || (pa % SUPERPGSIZE) != 0)
+      panic("mappages: superpage not aligned");
+    pte = &pagetable[PX(2, va)];
+    if((*pte & PTE_V) == 0){
+      pagetable_t child = (pagetable_t)kalloc();
+      if(child == 0)
+        return -1;
+      memset(child, 0, PGSIZE);
+      *pte = PA2PTE(child) | PTE_V;
+    } else if(PTE_LEAF(*pte)){
+      panic("mappages: remap");
+    }
+    pte = &((pagetable_t)PTE2PA(*pte))[PX(1, va)];
+    if(*pte & PTE_V)
+      panic("mappages: remap");
+    *pte = PA2PTE(pa) | perm | PTE_V;
+    return 0;
+  }
+
   
   a = va;
   last = va + size - PGSIZE;
@@ -262,6 +287,32 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for(a = va; a < va + npages*PGSIZE; a += sz){
+    // handle a 2MB superpage covering a
+    pte_t *l2 = &pagetable[PX(2, a)];
+    if((*l2 & PTE_V) && !PTE_LEAF(*l2)){
+      pte_t *l1 = &((pagetable_t)PTE2PA(*l2))[PX(1, a)];
+      if((*l1 & PTE_V) && PTE_LEAF(*l1)){
+        uint64 sp_start = a & ~(SUPERPGSIZE - 1);
+        if(a == sp_start && sp_start + SUPERPGSIZE <= va + npages*PGSIZE){
+          // unmap the whole superpage
+          if(do_free)
+            superfree((void*)PTE2PA(*l1));
+          *l1 = 0;
+          sz = SUPERPGSIZE;
+          continue;
+        }
+        // partial unmap: split the superpage into 512 4KB pages
+        uint64 sp_pa = PTE2PA(*l1);
+        int sp_perm = PTE_FLAGS(*l1);
+        pagetable_t child = (pagetable_t)kalloc();
+        if(child == 0)
+          panic("uvmunmap: kalloc");
+        memset(child, 0, PGSIZE);
+        for(int k = 0; k < 512; k++)
+          child[k] = PA2PTE(sp_pa + k*PGSIZE) | sp_perm;
+        *l1 = PA2PTE(child) | PTE_V;
+      }
+    }
     if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
       continue;
     if((*pte & PTE_V) == 0)  // has physical page been allocated?
@@ -293,6 +344,24 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
   oldsz = PGROUNDUP(oldsz);
   for(a = oldsz; a < newsz; a += sz){
     sz = PGSIZE;
+    // use a 2MB superpage for the first and the last aligned full chunk
+    if((a % SUPERPGSIZE) == 0 && (newsz - a) >= SUPERPGSIZE){
+      uint64 first = SUPERPGROUNDUP(oldsz);
+      uint64 last = SUPERPGROUNDDOWN(newsz) - SUPERPGSIZE;
+      if(a == first || a == last){
+        mem = superalloc();
+        if(mem != 0){
+          sz = SUPERPGSIZE;
+          memset(mem, 0, SUPERPGSIZE);
+          if(mappages(pagetable, a, sz, (uint64)mem, PTE_R|PTE_U|xperm) != 0){
+            superfree(mem);
+            uvmdealloc(pagetable, a, oldsz);
+            return 0;
+          }
+          continue;
+        }
+      }
+    }
     mem = kalloc();
     if(mem == 0){
       uvmdealloc(pagetable, a, oldsz);
@@ -375,6 +444,40 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   int szinc = PGSIZE;
 
   for(i = 0; i < sz; i += szinc){
+    // copy a 2MB superpage as a superpage
+    if((i % SUPERPGSIZE) == 0 && i + SUPERPGSIZE <= sz){
+      pte_t *l2 = &old[PX(2, i)];
+      if((*l2 & PTE_V) && !PTE_LEAF(*l2)){
+        pte_t *l1 = &((pagetable_t)PTE2PA(*l2))[PX(1, i)];
+        if((*l1 & PTE_V) && PTE_LEAF(*l1)){
+          if((mem = superalloc()) != 0){
+            pa = PTE2PA(*l1);
+            flags = PTE_FLAGS(*l1);
+            memmove(mem, (char*)pa, SUPERPGSIZE);
+            if(mappages(new, i, SUPERPGSIZE, (uint64)mem, flags) != 0){
+              superfree(mem);
+              goto err;
+            }
+            szinc = SUPERPGSIZE;
+            continue;
+          }
+          // no superpage memory: copy the 512 pages individually
+          pa = PTE2PA(*l1);
+          flags = PTE_FLAGS(*l1);
+          for(int k = 0; k < 512 && i + k*PGSIZE < sz; k++){
+            if((mem = kalloc()) == 0)
+              goto err;
+            memmove(mem, (char*)(pa + k*PGSIZE), PGSIZE);
+            if(mappages(new, i + k*PGSIZE, PGSIZE, (uint64)mem, flags) != 0){
+              kfree(mem);
+              goto err;
+            }
+          }
+          szinc = SUPERPGSIZE;
+          continue;
+        }
+      }
+    }
     if((pte = walk(old, i, 0)) == 0)
       continue;
     if((*pte & PTE_V) == 0) {
