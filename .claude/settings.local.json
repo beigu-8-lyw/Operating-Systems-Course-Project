@@ -2,7 +2,28 @@
   "permissions": {
     "allow": [
       "Bash(wsl *)",
-      "Bash(MSYS_NO_PATHCONV=1 wsl *)"
+      "Bash(MSYS_NO_PATHCONV=1 wsl *)",
+      "Bash(git -C /home/liaoy/xv6-labs-2025 branch -a)",
+      "Bash(git -C /home/liaoy/xv6-labs-2025 log --oneline -15)",
+      "Read(//c/Users/liaoy/.claude/plugins/cache/minimax-skills/minimax-skills/1.0.0/skills/minimax-docx/**)",
+      "Bash(bash scripts/env_check.sh)",
+      "Bash(dotnet run *)",
+      "Read(///wsl.localhost/Ubuntu-24.04/home/liaoy/xv6-labs-2025/**)",
+      "Read(///wsl.localhost/Ubuntu-24.04//**)",
+      "Read(///wsl.localhost/Ubuntu-24.04/home/liaoy/**)",
+      "Bash(mkdir -p /c/Users/liaoy/AppData/Local/Temp/xv6docx)",
+      "Bash(cp \"/mnt/../../../../wsl.localhost/Ubuntu-24.04/home/liaoy/xv6-labs-2025/xv6实验报告.docx\")",
+      "Bash(cp \"\\\\\\\\\\\\\\\\wsl.localhost\\\\\\\\Ubuntu-24.04\\\\\\\\home\\\\\\\\liaoy\\\\\\\\xv6-labs-2025\\\\\\\\xv6实验报告.docx\" /c/Users/liaoy/AppData/Local/Temp/xv6docx/report.docx)",
+      "Read(//c/Users/liaoy/AppData/Local/Temp/**)",
+      "Bash(bash scripts/docx_preview.sh \"C:\\\\Users\\\\liaoy\\\\AppData\\\\Local\\\\Temp\\\\xv6docx\\\\report.docx\")",
+      "Bash(/c/miniconda3/python -)",
+      "Bash(/c/miniconda3/python -c ' *)",
+      "Bash(iconv -f UTF-8 -t UTF-8)",
+      "Bash(echo \"exit: $?\")",
+      "Bash(/c/miniconda3/python *)",
+      "Bash(echo \"exit $?\")",
+      "Bash(cp /c/Users/liaoy/AppData/Local/Temp/xv6docx/report.docx \"\\\\\\\\\\\\\\\\wsl.localhost\\\\\\\\Ubuntu-24.04\\\\\\\\home\\\\\\\\liaoy\\\\\\\\xv6-labs-2025\\\\\\\\xv6实验报告.docx\")",
+      "Bash(rm -rf /c/Users/liaoy/AppData/Local/Temp/xv6docx)"
     ]
   }
 }
