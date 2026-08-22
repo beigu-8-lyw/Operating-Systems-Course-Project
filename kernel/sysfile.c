@@ -372,6 +372,11 @@ sys_open(void)
       return -1;
     }
     ilock(ip);
+    if(ip->type == T_DIR && omode != O_RDONLY){
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
     int depth=0;
     //打开的文件是符号链接,跟随它,直到遇到真正的文件
     while (ip->type==T_SYMLINK){
